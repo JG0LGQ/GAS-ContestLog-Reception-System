@@ -48,6 +48,10 @@ const PUBLIC_NOTE_OPEN_NO_MAIL = '受付の状況です。ログを出し直し�
 const PUBLIC_NOT_READY = '受付の準備中です。ログの入力・提出は、準備ができてから、このページでできるようになります。';
 // 「基本設定」の「交信ログの公開」が「公開しない」でないときに、受付ページに出す知らせ（指示書_交信ログの公開 の 6.2。申し送り No.187）
 const PUBLIC_LOG_NOTICE = 'このコンテストでは、結果の確定後、提出された交信ログ（交信の部分だけ。名前・住所などは出しません）を結果ページで公開します。';
+// 1局が出せる種目の数（規約の「1局が出せる種目の数」。cfg.entriesPerStation）が2以上のとき、ログ入力フォーム・アップロードに出す案内（No.212）
+function publicEntryNotice(n) {
+  return n >= 2 ? (n === 2 ? '2つの種目' : '2つ以上の種目（' + n + '種目まで）') + 'に出す方は、種目ごとに1回ずつ提出してください。' : '';
+}
 const PUBLIC_NOTE_CLOSED = 'Rawスコアは、参加者がサマリーシートに書いた申告総得点のままです。審査で変わることがあります。';
 
 /** 「項目・値」の表のシートから、項目の値を読む（なければ空） */
@@ -308,7 +312,7 @@ function publicMinute(s) {
  * 列は見出しの名前で探す。足りない列があればエラー
  * 戻り値: {stations: [{call, received, category, score}]（呼出符号の順）, lastReceived: 最後にログが届いた受付日時}
  */
-function selectPublicStations(values) {
+function selectPublicStations(values, entries) {
   const head = (values && values[0] || []).map(function (h) { return String(h).trim(); });
   const col = {};
   PUBLIC_INTAKE_COLUMNS.forEach(function (h) {
@@ -327,14 +331,15 @@ function selectPublicStations(values) {
     const call = cell(r, '呼出符号').toUpperCase();
     if (!call || !/^(◯|○|〇)$/.test(cell(r, '採用'))) return;
     if (PUBLIC_OK_STATUS.indexOf(cell(r, '状態')) < 0) return;
-    // 1局1行（開催部門のあるコンテストは、1局・1開催部門で1行。受付局リストを作り直す前の、古い ◯ が残っていたときのため）
-    const key = call + '|' + secOf(r);
+    // 1局1行（開催部門のあるコンテストは、1局・1開催部門で1行。受付局リストを作り直す前の、古い ◯ が残っていたときのため）。
+    // 1局が2つ以上の種目に出せるコンテスト（entries が2以上。和歌山など。No.212）は、エントリー（種目）ごとに1行
+    const key = call + '|' + secOf(r) + (entries >= 2 ? '|' + cell(r, '種目').toUpperCase() : '');
     if (seen[key]) return;
     seen[key] = true;
     stations.push({ call: call, section: secOf(r), received: publicMinute(received), category: cell(r, '種目'), score: cell(r, '申告総得点') });
   });
   stations.sort(function (a, b) {
-    return a.call < b.call ? -1 : a.call > b.call ? 1 : a.section < b.section ? -1 : a.section > b.section ? 1 : 0;
+    return a.call < b.call ? -1 : a.call > b.call ? 1 : a.section < b.section ? -1 : a.section > b.section ? 1 : a.category < b.category ? -1 : a.category > b.category ? 1 : 0;
   });
   return { stations: stations, lastReceived: last, hasSection: stations.some(function (x) { return x.section; }) };
 }
@@ -354,12 +359,12 @@ function publicScore(s) {
 
 /**
  * ページに出すものをまとめる
- * a: {list（年の一覧）, entry（表示する年）, basic（基本設定の表）, intake（受付履歴の表）, now（ミリ秒）}
+ * a: {list（年の一覧）, entry（表示する年）, basic（基本設定の表）, intake（受付履歴の表）, now（ミリ秒）, entries（1局が出せる種目の数。2以上ならエントリーごとの行）}
  * 戻り値: buildPublicPageHtml に渡すもの
  */
 function buildPublicData(a) {
   const basic = publicBasicMap(a.basic);
-  const sel = selectPublicStations(a.intake);
+  const sel = selectPublicStations(a.intake, a.entries || 1);
   const deadline = basic['受付締切'] || '';
   const dms = publicJstToMs(deadline);
   if (deadline && dms == null) throw new Error('「基本設定」の「受付締切」が読み取れません：「' + deadline + '」（例：2026-06-10 23:59）');
@@ -393,16 +398,17 @@ function buildPublicPageHtml(d, baseUrl) {
   H.push('<div class="meta"><span class="state' + (d.closed ? ' end">受付終了' : '">受付中') + '</span>' +
     (d.deadline ? '　受付締切：' + e(d.deadline) : '') + '</div>');
   H.push('<div class="meta">最終更新：' + (d.lastReceived ? e(d.lastReceived) : '（まだ受付がありません）') +
-    '　／　受付局数：' + publicStationCount(d.stations) + ' 局' + (d.hasSection ? '（のべ ' + d.stations.length + ' 件）' : '') + '</div>');
+    '　／　受付局数：' + publicStationCount(d.stations) + ' 局' + (publicStationCount(d.stations) !== d.stations.length ? '（のべ ' + d.stations.length + ' 件）' : '') + '</div>');
   if (d.logPublic) H.push('<div class="note">' + publicEscape(PUBLIC_LOG_NOTICE) + '</div>'); // 交信ログの公開（No.187）
   H.push('<div class="note">' + (d.notReady ? publicEscape(PUBLIC_NOT_READY) : d.closed ? PUBLIC_NOTE_CLOSED : d.mailUse === false ? PUBLIC_NOTE_OPEN_NO_MAIL : PUBLIC_NOTE_OPEN) + '</div>');
   // 電子ログのアップロードとログ入力フォームへの切り替え（受付期間中だけ。formReady はフォームが使えるときに 61_gas_public_page.js が入れる）。
   // ページは移らずに、同じページの中の見える中身を入れ替える（buildPublicTabsHtml。申し送り No.129）
   if (publicShowForms(d)) {
-    H.push('<div class="form-link"><a class="tablink" data-tab="upload" role="button" tabindex="0">電子ログのファイルを提出する</a>' +
+    // 電文の形（JA0-OSO。d.noUpload）は、ログ入力フォームだけ（1交信ずつ入れるか、Excel を添付。No.348）
+    if (!d.noUpload) H.push('<div class="form-link"><a class="tablink" data-tab="upload" role="button" tabindex="0">電子ログのファイルを提出する</a>' +
       '<span class="hint">（パソコンでロギングした方）</span></div>');
     H.push('<div class="form-link"><a class="tablink" data-tab="form" role="button" tabindex="0">ログを入力して提出する</a>' +
-      '<span class="hint">（紙でロギングした方）</span></div>');
+      '<span class="hint">' + (d.noUpload ? '（このコンテストのログは、ここから出します）' : '（紙でロギングした方）') + '</span></div>');
   }
   if (!d.stations.length) {
     H.push('<p>受け付けた局は、まだありません。</p>');
@@ -436,7 +442,8 @@ function publicShowForms(d) {
  */
 function buildPublicTabsHtml(a) {
   const initial = a.initial === 'form' || a.initial === 'upload' ? a.initial : 'list';
-  const tabs = [['list', '受付局リスト', a.list], ['form', 'ログを入力して提出する', a.form], ['upload', '電子ログのファイルを提出する', a.upload]];
+  // 電文の形（JA0-OSO。a.noUpload）は「電子ログのファイルを提出する」を出さない（No.348）
+  const tabs = [['list', '受付局リスト', a.list], ['form', 'ログを入力して提出する', a.form]].concat(a.noUpload ? [] : [['upload', '電子ログのファイルを提出する', a.upload]]);
   const shown = function (k) { return k === 'list' || k === initial || a.showForms; };
   return publicStyle_() + publicTabsStyle_() +
     '<div class="tabs" role="tablist">' + tabs.map(function (t) {
@@ -561,12 +568,29 @@ function recordChecked(v) {
 }
 
 /** 全角の数字を半角にし、カンマと空白を取る */
+/** 記録の「総得点」の値として読めるか：数か、AJD 部門の完成時刻（「10:35」。島根。早いほうがよい記録。No.238） */
+function recordIsTotal(t) {
+  return /^\d+$/.test(t) || recordIsTime(t);
+}
+function recordIsTime(t) {
+  return /^\d{1,2}:\d{2}$/.test(String(t));
+}
+/** 完成時刻を分にする（くらべるため） */
+function recordTimeMinutes(t) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(t));
+  return m ? +m[1] * 60 + +m[2] : 1e9;
+}
+
 function recordNum(v) {
   return String(v == null ? '' : v).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
     .replace(/[,，\s]/g, '').trim();
 }
 
 /** 見出しから区分の名前と説明を取り出す（例：「■ NNSM　長野県内局 個人 マルチバンド（2局・1位まで表彰）」→ NNSM と説明） */
+// 種目コードの形（英数字。「I-MS-SWL」「LO-SD」のようにハイフンの入ったコードもある。No.219）。
+// 英数字で始まりハイフンのあるコードは、後ろに日本語・空白・点があってもよい（オール千葉の「C-電話」「X-QRP CW」「C-1.9」。I5。No.297）
+const RECORD_CODE_RE = /^(?:[A-Za-z0-9][A-Za-z0-9.]*|[A-Za-z0-9][A-Za-z0-9.]*-[^\s　][^　]*)$/;
+
 function recordNameFromTitle(title) {
   let t = String(title || '').trim().replace(/^■\s*/, '');
   t = t.replace(/[（(]\d+(局|クラブ)[^）)]*[）)]\s*$/, '').trim();
@@ -588,12 +612,39 @@ function recordsFromConfirmed(values) {
   let sec = null;
   (values || []).slice(1).forEach(function (r) {
     const kind = text(r[0]), cells = (r || []).slice(3).map(text);
-    if (kind === '見出し') { sec = { title: cells.filter(String)[0] || '', head: null, rows: [], prize: false, prizeRows: [] }; secs.push(sec); return; }
+    if (kind === '見出し') {
+      const title = cells.filter(String)[0] || '';
+      // 種目のエリア別・都府県別の表（「■ XA（静岡県）　… 都府県別（…）」。F3。No.226）は、1位がいなくても賞の表として扱う（区分にしない）
+      sec = { title: title, head: null, rows: [], prize: /　(エリア別|都府県別)([（(]|$)/.test(recordNameFromTitle(title).desc), prizeRows: [] };
+      secs.push(sec); return;
+    }
     if (!sec) return;
     if (kind === '列名') { sec.head = cells; return; }
     if (text(r[1]) === '賞') { sec.prize = true; if (kind === '局' || kind === 'クラブ') sec.prizeRows.push({ name: text(r[2]), cells: cells }); }
     if (kind === '局' || kind === 'クラブ') sec.rows.push(cells);
   });
+  // 同じ種目コードの表が2つある（管内局の種目と管外局の種目に同じコード。石狩後志など。No.206）ときは、
+  // 区分の名前に説明の最初の語（「管内局」「管外局」）を付けて分ける（例：「XM（管内局）」）。記録がまざらないように
+  const codeCount = {};
+  secs.forEach(function (s) {
+    const n = recordNameFromTitle(s.title).name;
+    if (!s.prize && RECORD_CODE_RE.test(n)) codeCount[n] = (codeCount[n] || 0) + 1;
+  });
+  // 説明の語のうち、同じコードのほかの表と違う最初の語を使う。JA9 HF（No.291）のように最初の語が同じ（「電話の部」）ときは、
+  // 違う語の中のかっこの中（「9エリアの局」「その他の局」）を使う
+  const descsOf = {};
+  secs.forEach(function (s) { const n = recordNameFromTitle(s.title); if (!s.prize && codeCount[n.name] > 1) (descsOf[n.name] = descsOf[n.name] || []).push(String(n.desc || '').split(/\s+/)); });
+  const kindName = function (nm) {
+    if (!(codeCount[nm.name] > 1)) return nm.name;
+    const ws = String(nm.desc || '').split(/\s+/), others = (descsOf[nm.name] || []).filter(function (o) { return o.join(' ') !== ws.join(' '); });
+    let w = ws[0] || '';
+    for (let i = 0; i < ws.length; i++) {
+      if (others.some(function (o) { return o[i] !== ws[i]; })) { w = ws[i]; break; }
+    }
+    const inner = /[（(]([^（）()]+)[）)]\s*$/.exec(w);
+    if (inner && ws.indexOf(w) > 0) w = inner[1];
+    return w ? nm.name + '（' + w + '）' : nm.name;
+  };
   secs.forEach(function (s) {
     const nm = recordNameFromTitle(s.title);
     if (s.prize && s.head) { // 名前の付いた賞の表：受賞（表彰の種類が「賞」の行）だけを取り出す。区分にはしない
@@ -608,19 +659,22 @@ function recordsFromConfirmed(values) {
     }
     if (!nm.name || s.prize) return;
     if (!s.head) { // 参加がない表（「参加なし」だけで列名の行がない）：種目コードの表だけ、区分として足す
-      if (/^[A-Za-z0-9]+$/.test(nm.name)) out.kinds.push({ name: nm.name, kind: '種目', desc: nm.desc });
+      if (RECORD_CODE_RE.test(nm.name)) out.kinds.push({ name: kindName(nm), kind: '種目', desc: nm.desc });
       return;
     }
+    // 順位を付けないコンテスト（QSO パーティー。列名が「番号」で始まり、総得点がない。No.341）の表は、記録にしない（区分も作らない）
     if (s.head[0] !== '順位') return;
     const col = function (n) { return s.head.indexOf(n); };
     const club = col('登録番号') >= 0;
-    const kind = club ? 'クラブ' : /^[A-Za-z0-9]+$/.test(nm.name) ? '種目' : '部門';
-    out.kinds.push({ name: nm.name, kind: kind, desc: nm.desc });
+    const kind = club ? 'クラブ' : RECORD_CODE_RE.test(nm.name) ? '種目' : '部門';
+    const kname = kind === '種目' ? kindName(nm) : nm.name;
+    out.kinds.push({ name: kname, kind: kind, desc: nm.desc });
     s.rows.forEach(function (c) {
       const get = function (n) { return col(n) >= 0 ? text(c[col(n)]) : ''; };
-      const total = recordNum(get('総得点'));
-      if (!/^\d+$/.test(total)) return;
-      out.records.push({ kind: nm.name, call: club ? (get('登録番号') + ' ' + get('クラブ名')).trim() : get('呼出符号'),
+      // AJD 部門の表（島根。No.236・No.238）は「総得点」の代わりに「完成時刻」。未完成の局（「未完成（3・7エリアがない）」）は記録にしない
+      const total = recordNum(col('総得点') >= 0 ? get('総得点') : get('完成時刻'));
+      if (!recordIsTotal(total)) return;
+      out.records.push({ kind: kname, call: club ? (get('登録番号') + ' ' + get('クラブ名')).trim() : get('呼出符号'),
         qsos: recordNum(get('交信局数')), multi: recordNum(get('マルチ')), total: total });
     });
   });
@@ -695,7 +749,7 @@ function recordAddPrizes(rows, names) {
 
 /** 区分の名前から種類を推しはかる（CSV で「区分」シートにない区分が来たとき） */
 function recordGuessKind(name) {
-  return /^[A-Za-z0-9]+$/.test(name) ? '種目' : /クラブ/.test(name) ? 'クラブ' : '部門';
+  return RECORD_CODE_RE.test(name) ? '種目' : /クラブ/.test(name) ? 'クラブ' : '部門';
 }
 
 // ------------------------------------------------------------------ CSV
@@ -749,7 +803,7 @@ function recordCheckCsv(text, existing) {
     if (!call) bad.push('呼出符号（クラブ対抗はクラブの番号と名前）が空です');
     if (qsos && !/^\d+$/.test(qsos)) bad.push('交信局数「' + get('交信局数') + '」は数字で書いてください。分からなければ空にします');
     if (multi && !/^\d+$/.test(multi)) bad.push('マルチ「' + get('マルチ') + '」は数字で書いてください。分からなければ空にします');
-    if (!/^\d+$/.test(total)) bad.push('総得点「' + get('総得点') + '」は数字で書いてください（必ず要ります）');
+    if (!recordIsTotal(total)) bad.push('総得点「' + get('総得点') + '」は数字（AJD 部門は完成時刻。例：10:35）で書いてください（必ず要ります）');
     const row = [kind, year, num, call, qsos, multi, total, get('備考'), RECORD_FROM_CSV];
     if (!bad.length) {
       const k = key(row);
@@ -854,7 +908,7 @@ function recordCheckRows(rows, kindRows) {
       const v = recordNum(r[4 + j]);
       if (v && !/^\d+$/.test(v)) out.push(line + h + '「' + r[4 + j] + '」が数字ではありません');
     });
-    if (!/^\d+$/.test(recordNum(r[6]))) out.push(line + '総得点「' + r[6] + '」が数字ではありません');
+    if (!recordIsTotal(recordNum(r[6]))) out.push(line + '総得点「' + r[6] + '」が数字（AJD 部門は完成時刻。例：10:35）ではありません');
     const key = [k, recordNum(r[1]), String(r[3]).trim(), recordNum(r[6])].join('|');
     if (seen[key]) out.push(line + '同じ記録（区分・年・呼出符号・総得点が同じ）が ' + seen[key] + ' にもあります');
     else seen[key] = (i + 2) + '行目';
@@ -881,7 +935,7 @@ function recordPageData(a) {
   const recs = (a.rows || []).map(function (r) {
     return { kind: String(r[0] == null ? '' : r[0]).trim(), year: recordNum(r[1]), call: String(r[3] == null ? '' : r[3]).trim(),
       qsos: recordNum(r[4]), multi: recordNum(r[5]), total: recordNum(r[6]) };
-  }).filter(function (r) { return r.kind && /^\d{4}$/.test(r.year) && r.call && /^\d+$/.test(r.total); });
+  }).filter(function (r) { return r.kind && /^\d{4}$/.test(r.year) && r.call && recordIsTotal(r.total); });
   const lastYear = recs.reduce(function (m, r) { return r.year > m ? r.year : m; }, '');
   const usedRevs = {}; // 表に印を付けた規約の改正（revs の番号）
   const revs = (a.revisions || []).map(function (r) {
@@ -891,8 +945,11 @@ function recordPageData(a) {
     .map(function (r, i) { return { name: String(r[0]).trim(), kind: String(r[1] || '').trim(), order: r[3] === '' || r[3] == null ? 1e9 + i : +r[3], desc: String(r[4] || '').trim(), i: i }; })
     .sort(function (x, y) { return x.order - y.order || x.i - y.i; });
   const sections = kinds.map(function (k) {
-    const list = recs.filter(function (r) { return r.kind === k.name; })
-      .sort(function (x, y) { return (+y.total) - (+x.total) || (x.year < y.year ? -1 : x.year > y.year ? 1 : 0); });
+    const mine = recs.filter(function (r) { return r.kind === k.name; });
+    // AJD 部門の区分（記録が完成時刻）は、早いほうがよい記録（No.238）
+    const time = mine.length > 0 && mine.every(function (r) { return recordIsTime(r.total); });
+    const list = mine.filter(function (r) { return time || !recordIsTime(r.total); })
+      .sort(function (x, y) { return (time ? recordTimeMinutes(x.total) - recordTimeMinutes(y.total) : (+y.total) - (+x.total)) || (x.year < y.year ? -1 : x.year > y.year ? 1 : 0); });
     const rows = [];
     list.forEach(function (r, i) {
       const rank = i > 0 && list[i - 1].total === r.total ? rows[i - 1].rank : i + 1;
@@ -903,7 +960,7 @@ function recordPageData(a) {
     shown.forEach(function (r) {
       myRevs.forEach(function (v) { if (v.year === r.year) { r.mark = true; usedRevs[revs.indexOf(v)] = true; } });
     });
-    return { name: k.name, desc: k.desc, club: k.kind === 'クラブ', rows: shown };
+    return { name: k.name, desc: k.desc, club: k.kind === 'クラブ', time: time, rows: shown };
   });
   // 規約の改正の番号：印の付いた年を古い順に並べて ※1・※2…（同じ年の改正は1つの番号にまとめる）
   const noOf = {}, revisions = [];
@@ -967,11 +1024,11 @@ function buildRecordPageHtml(d) {
       if (s.desc) H.push('<div class="desc">' + e(s.desc) + '</div>');
       if (!s.rows.length) { H.push('<p class="none">記録はまだありません。</p>'); return; }
       H.push('<div class="scroll"><table><thead><tr><th>順位</th><th>' + (s.club ? 'クラブ' : '呼出符号') + '</th><th>年</th>' +
-        (s.club ? '' : '<th class="n">交信局数</th><th class="n">マルチ</th>') + '<th class="n">総得点</th></tr></thead><tbody>' +
+        (s.club ? '' : '<th class="n">交信局数</th>' + (s.time ? '' : '<th class="n">マルチ</th>')) + '<th class="n">' + (s.time ? '完成時刻' : '総得点') + '</th></tr></thead><tbody>' +
         s.rows.map(function (r) {
           return '<tr><td>' + r.rank + '</td><td>' + e(r.call) + '</td><td>' + e(r.year) + (r.mark ? RECORD_REVISION_MARK + r.mark : '') +
             (r.isNew ? '<span class="new">NEW</span>' : '') + '</td>' +
-            (s.club ? '' : '<td class="n">' + e(recordComma(r.qsos)) + '</td><td class="n">' + e(recordComma(r.multi)) + '</td>') +
+            (s.club ? '' : '<td class="n">' + e(recordComma(r.qsos)) + '</td>' + (s.time ? '' : '<td class="n">' + e(recordComma(r.multi)) + '</td>')) +
             '<td class="n">' + e(recordComma(r.total)) + '</td></tr>';
         }).join('') + '</tbody></table></div>');
     });
@@ -1095,14 +1152,24 @@ function recordSheet_(name, header) {
 /** 見出しの行を除いた中身 */
 function recordBody_(sh, width) {
   const n = sh.getLastRow() - 1;
-  return n > 0 ? sh.getRange(2, 1, n, width).getValues().map(function (r) { return r.map(function (v) { return v instanceof Date ? '' : v; }); }) : [];
+  // 7列め（総得点）が日時の値なら、AJD 部門の完成時刻を手で入れたもの（シートが時刻にした）。「10:35」の形に戻す（No.238）
+  return n > 0 ? sh.getRange(2, 1, n, width).getValues().map(function (r) {
+    return r.map(function (v, j) { return v instanceof Date ? (j === 6 ? recordTimeOfDate_(v) : '') : v; });
+  }) : [];
+}
+
+/** シートの時刻の値を「10:35」にする */
+function recordTimeOfDate_(v) {
+  return Utilities.formatDate(v, SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone(), 'H:mm');
 }
 
 /** シートの中身（見出しの行を除く）を rows で置き換える */
 function recordWriteBody_(sh, rows, width) {
   const n = sh.getLastRow() - 1;
   if (n > 0) sh.getRange(2, 1, n, width).clearContent();
-  if (rows.length) sh.getRange(2, 1, rows.length, width).setValues(rows);
+  if (!rows.length) return;
+  if (width >= 7) sh.getRange(2, 7, rows.length, 1).setNumberFormat('@'); // 総得点の列は文字のまま（完成時刻「10:35」が時刻にならないように。No.238）
+  sh.getRange(2, 1, rows.length, width).setValues(rows);
 }
 
 /** 「設定」シート（なければ作る）。前の名前「公開ページのスプレッドシート」の行は「受付ページのスプレッドシート」に付け替える */
